@@ -103,6 +103,21 @@ class FileRepository:
             grouped.setdefault(embedding_ref, []).append(content_hash)
         return grouped
 
+    def get_document_names(self, user_hash: str, content_hashes: List[str]) -> Dict[str, str]:
+        """content_hash -> nome do arquivo."""
+        session = get_session()
+        try:
+            stmt = (
+                select(IngestionJob.content_hash, IngestionJob.filename)
+                .where(IngestionJob.user_hash == user_hash.strip())
+                .where(IngestionJob.content_hash.in_(content_hashes))
+            )
+            rows = list(session.execute(stmt).all())
+        finally:
+            session.close()
+
+        return {content_hash: filename for content_hash, filename in rows}
+
     def _list_models_for_document(self, user_hash: str, content_hash: str) -> Set[str]:
         session = get_session()
         try:
