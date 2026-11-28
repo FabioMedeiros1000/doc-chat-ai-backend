@@ -4,7 +4,7 @@ from typing import List, Sequence, Tuple
 
 from qdrant_client.http.models import Distance
 
-from config.embedder import StrictEmbedder
+from config.embedder import StrictEmbedding
 from config.env_settings import get_settings
 from vectordb.collections import collection_name
 from vectordb.filtered_qdrant import FilteredQdrant
@@ -15,7 +15,7 @@ class VectorDbConnection:
     def __init__(self, settings=None) -> None:
         self._settings = settings or get_settings()
 
-    def get_vector_db(self, userHash: str, embedding_ref: str, embedder: StrictEmbedder) -> FilteredQdrant:
+    def get_vector_db(self, userHash: str, embedding_ref: str, embedder: StrictEmbedding) -> FilteredQdrant:
         """Colecao de um unico modelo, usada na indexacao e como fonte de busca."""
         return FilteredQdrant(
             collection=collection_name(userHash, embedding_ref),
@@ -27,7 +27,7 @@ class VectorDbConnection:
     def get_search_db(
         self,
         userHash: str,
-        sources: Sequence[Tuple[str, StrictEmbedder, List[str]]],
+        sources: Sequence[Tuple[str, StrictEmbedding, List[str]]],
     ) -> MultiCollectionQdrant:
         """sources: (embedding_ref, embedder, hashes dos documentos)."""
         collections = [

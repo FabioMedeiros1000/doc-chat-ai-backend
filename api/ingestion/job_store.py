@@ -57,6 +57,7 @@ class JobStore:
         status: Optional[str] = None,
         error_message: Optional[str] = None,
         content_hash: Optional[str] = None,
+        embedding_model: Optional[str] = None,
     ) -> Optional[IngestionJob]:
         session = get_session()
         try:
@@ -69,6 +70,8 @@ class JobStore:
                 job.error_message = error_message
             if content_hash is not None:
                 job.content_hash = content_hash
+            if embedding_model is not None:
+                job.embedding_model = embedding_model
             job.updated_at = self._utc_now()
             session.commit()
             session.refresh(job)
@@ -108,6 +111,19 @@ class JobStore:
         session = get_session()
         try:
             return session.get(IngestionJob, job_id)
+        finally:
+            session.close()
+
+    def find_jobs_by_content_hash(self, user_hash: str, content_hash: str, status: str) -> list[IngestionJob]:
+        session = get_session()
+        try:
+            stmt = (
+                select(IngestionJob)
+                .where(IngestionJob.user_hash == user_hash)
+                .where(IngestionJob.content_hash == content_hash)
+                .where(IngestionJob.status == status)
+            )
+            return list(session.execute(stmt).scalars().all())
         finally:
             session.close()
 

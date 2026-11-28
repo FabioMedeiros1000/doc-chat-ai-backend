@@ -81,12 +81,24 @@ Ao subir a API pela primeira vez, a biblioteca cria automaticamente as tabelas a
 
 ### Provedores e modelos
 
-O cadastro fica em `config/providers.py` e é exposto em `GET /providers`. O padrão do app é a OpenRouter.
+O cadastro fica em `config/providers.py` e é exposto em `GET /providers`. O padrão do app é o Google Gemini
+(chat e embedding).
 
 ```env
+GEMINI_API_KEY=<chave do app>
+# Assume o chat quando o Gemini falha por limite, indisponibilidade ou modelo desativado
 OPENROUTER_API_KEY=<chave do app>
-# Opcional: necessaria para buscar documentos indexados com embeddings da OpenAI
+# Opcional: usada apenas se o modelo atual for da OpenAI sem chave do usuario
 OPENAI_API_KEY=<chave do app>
+```
+
+O fallback vale só para o chat e só com a chave do app. O embedding não tem fallback.
+
+A busca usa apenas documentos indexados com o modelo de embedding atual. Os demais aparecem como incompatíveis
+em `GET /files` (`compatible: false`) e podem ser reindexados a partir dos trechos já guardados:
+
+```http
+POST /files/<CONTENT_HASH>/reindex?userHash=<USER_HASH>
 ```
 
 Após atualizar o projeto, aplique as migrações:
@@ -122,13 +134,13 @@ O consumo fica na tabela `usage_events` e não é zerado ao apagar histórico ou
 No `POST /chat` e no `POST /upload`, é possível enviar uma chave própria:
 
 ```http
-X-LLM-Provider: openrouter | openai
+X-LLM-Provider: gemini | openrouter | openai
 X-LLM-API-Key: <chave do usuario>
 X-LLM-Chat-Model: <modelo do cadastro>
 X-LLM-Embedding-Model: <modelo do cadastro>
 ```
 
-O que usa a chave do usuário não conta nos limites. Documentos indexados com outro provedor continuam sendo buscados com o modelo original, usando a chave do app.
+O que usa a chave do usuário não conta nos limites. `GET /files` aceita os mesmos headers, para informar a compatibilidade com o modelo escolhido.
 
 No body do `POST /chat`, você pode filtrar quais documentos serão considerados na resposta:
 

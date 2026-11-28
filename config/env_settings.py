@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     """
     Configurações gerais do projeto — centralização de variáveis de ambiente.
     """
+    GEMINI_API_KEY: str | None = Field(None, env="GEMINI_API_KEY")
     OPENAI_API_KEY: str | None = Field(None, env="OPENAI_API_KEY")
     OPENROUTER_API_KEY: str | None = Field(None, env="OPENROUTER_API_KEY")
     QDRANT_URL: str = Field(..., env="QDRANT_URL")

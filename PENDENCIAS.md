@@ -46,10 +46,23 @@ conversa e aumenta o consumo.
 `USER_MAX_CHAT_TOKENS` (padrão 4000) e `USER_MAX_EMBEDDING_TOKENS` (padrão 100000, provisório). Medir o consumo
 real antes de escolher.
 
-## Documentos indexados com a OpenAI
+## Documentos incompatíveis
 
-A conta da `OPENAI_API_KEY` do app está sem créditos. Enquanto isso, uma pergunta que inclua esses documentos
-falha. Excluir e reenviar, ou adicionar créditos.
+Documentos indexados com outro modelo de embedding ficam fora da busca até serem reindexados. Os três antigos
+(OpenAI, de março e abril) podem ter trechos faltando: o ideal é excluir e reenviar.
+
+## Gemini
+
+- Conferir no Google AI Studio os limites reais de `gemini-3.5-flash-lite` e `gemini-embedding-2`.
+- Medido em 28/11/2026: de 3,1 a 3,4 mil tokens por pergunta com uma busca.
+- Os modelos têm versão fixa em `config/providers.py`. Se forem desativados, o chat cai na OpenRouter, mas o
+  embedding para.
+
+## Observar
+
+- Num teste, uma indexação falhou com `timed out` na criação da coleção no Qdrant e passou na repetição.
+- O cliente do Qdrant (1.16) está atrás do servidor (1.20) e avisa sobre a incompatibilidade.
+- Se o worker do Celery morrer durante uma reindexação, o documento fica preso em "processando".
 
 ## Antes do deploy
 

@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from agno.models.openai import OpenAIChat
+from agno.models.base import Model
 
 from api.exceptions import InvalidApiKeyError, InvalidSelectionError
-from config.embedder import StrictEmbedder, UsageCallback
+from config.embedder import StrictEmbedding, UsageCallback
 from config.env_settings import get_settings
 from config.providers import (
     DEFAULT_PROVIDER_ID,
@@ -74,26 +74,31 @@ def resolve_key(provider: Provider, user_provider_id: str, user_api_key: Optiona
     return ResolvedKey(app_key, owned_by_user=False)
 
 
-def get_chat_model(selection: LLMSelection, cacheable: bool = True) -> OpenAIChat:
+def _endpoint(provider: Provider) -> dict:
+    # Nem toda classe do Agno aceita base_url
+    return {"base_url": provider.base_url} if provider.base_url else {}
+
+
+def get_chat_model(selection: LLMSelection, cacheable: bool = True) -> Model:
     provider = PROVIDERS[selection.provider_id]
     key = resolve_key(provider, selection.provider_id, selection.api_key)
     return provider.chat_class(
         id=selection.chat_model,
         api_key=key.value,
-        base_url=provider.base_url,
         cache_response=cacheable and not key.owned_by_user,
         cache_ttl=get_settings().LLM_TTL_HOURS * 60 * 60,
+        **_endpoint(provider),
         **dict(provider.chat_params),
     )
 
 
-def get_embedder(embedding_ref: str, api_key: str, on_usage: Optional[UsageCallback] = None) -> StrictEmbedder:
+def get_embedder(embedding_ref: str, api_key: str, on_usage: Optional[UsageCallback] = None) -> StrictEmbedding:
     provider, model, dimensions = parse_embedding_ref(embedding_ref)
-    return StrictEmbedder(
+    return provider.embedder_class(
         id=model,
         dimensions=dimensions,
         api_key=api_key,
-        base_url=provider.base_url,
         enable_batch=True,
         on_usage=on_usage,
+        **_endpoint(provider),
     )

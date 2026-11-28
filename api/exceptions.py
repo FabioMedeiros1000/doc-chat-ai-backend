@@ -26,3 +26,13 @@ class InvalidSelectionError(Exception):
 class ProviderRateLimitError(Exception):
     """O provedor recusou a requisicao por limite de uso"""
     pass
+
+
+class ProviderUnavailableError(Exception):
+    """Provedor fora do ar ou modelo desativado"""
+    pass
+
+
+class IncompatibleDocumentsError(Exception):
+    """Documento indexado com um modelo de embedding diferente do atual"""
+    pass

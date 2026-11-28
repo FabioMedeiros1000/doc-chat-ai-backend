@@ -4,7 +4,7 @@ from typing import List, Sequence, Tuple
 
 from agno.knowledge.knowledge import Knowledge
 
-from config.embedder import StrictEmbedder
+from config.embedder import StrictEmbedding
 from vectordb.connection import VectorDbConnection
 from vectordb.filtered_qdrant import FilteredQdrant
 
@@ -25,12 +25,12 @@ class KnowledgeProvider:
             max_results=SEARCH_MAX_RESULTS,
         )
 
-    def get_indexing_knowledge(self, userHash: str, embedding_ref: str, embedder: StrictEmbedder) -> Knowledge:
+    def get_indexing_knowledge(self, userHash: str, embedding_ref: str, embedder: StrictEmbedding) -> Knowledge:
         return self._build(userHash, self._vector_db_connection.get_vector_db(userHash, embedding_ref, embedder))
 
     def get_search_knowledge(
         self,
         userHash: str,
-        sources: Sequence[Tuple[str, StrictEmbedder, List[str]]],
+        sources: Sequence[Tuple[str, StrictEmbedding, List[str]]],
     ) -> Knowledge:
         return self._build(userHash, self._vector_db_connection.get_search_db(userHash, sources))
