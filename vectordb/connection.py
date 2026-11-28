@@ -1,29 +1,44 @@
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import List, Sequence, Tuple
 
 from qdrant_client.http.models import Distance
 
+from config.embedder import StrictEmbedder
 from config.env_settings import get_settings
-from config.llm_settings import LLMModel, get_llm
+from vectordb.collections import collection_name
 from vectordb.filtered_qdrant import FilteredQdrant
+from vectordb.multi_collection_qdrant import MultiCollectionQdrant
 
 
 class VectorDbConnection:
     def __init__(self, settings=None) -> None:
         self._settings = settings or get_settings()
 
-    def get_vector_db(
+    def get_vector_db(self, userHash: str, embedding_ref: str, embedder: StrictEmbedder) -> FilteredQdrant:
+        """Colecao de um unico modelo, usada na indexacao e como fonte de busca."""
+        return FilteredQdrant(
+            collection=collection_name(userHash, embedding_ref),
+            url=self._settings.QDRANT_URL,
+            embedder=embedder,
+            distance=Distance.COSINE,
+        )
+
+    def get_search_db(
         self,
         userHash: str,
-        api_key: Optional[str] = None,
-        document_ids: Optional[Sequence[str]] = None,
-    ) -> FilteredQdrant:
-        default_filters = {"meta_data.hash": list(document_ids)} if document_ids else None
-        return FilteredQdrant(
+        sources: Sequence[Tuple[str, StrictEmbedder, List[str]]],
+    ) -> MultiCollectionQdrant:
+        """sources: (embedding_ref, embedder, hashes dos documentos)."""
+        collections = [
+            (self.get_vector_db(userHash, ref, embedder), content_hashes)
+            for ref, embedder, content_hashes in sources
+        ]
+        # A colecao base nao e consultada; o Agno exige apenas nome e embedder
+        return MultiCollectionQdrant(
             collection=userHash,
             url=self._settings.QDRANT_URL,
-            embedder=get_llm(LLMModel.EMBEDDING, api_key=api_key),
+            embedder=sources[0][1],
             distance=Distance.COSINE,
-            default_filters=default_filters,
+            sources=collections,
         )

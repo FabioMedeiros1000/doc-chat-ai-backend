@@ -1,11 +1,14 @@
+import asyncio
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict
 
-from agno.knowledge.chunking.recursive import RecursiveChunking
 from agno.knowledge.reader.markdown_reader import MarkdownReader
 from openai import AuthenticationError
+from qdrant_client.http.models import FieldCondition, Filter, MatchValue
 
 from api.exceptions import AgentError
+from api.ingestion.chunking import LosslessRecursiveChunking
+from config.embedder import StrictEmbedder
 from vectordb.knowledge import KnowledgeProvider
 
 
@@ -18,19 +21,15 @@ class Indexer:
         path: Path,
         content_hash: str,
         metadata: Dict,
-        userHash: str | None = None,
-        api_key: Optional[str] = None,
+        userHash: str,
+        embedding_ref: str,
+        embedder: StrictEmbedder,
     ) -> None:
         try:
             reader = MarkdownReader(
-                chunking_strategy=RecursiveChunking(chunk_size=700, overlap=100)
+                chunking_strategy=LosslessRecursiveChunking(chunk_size=700, overlap=100)
             )
-            knowledge = self._knowledge_provider.get_knowledge(userHash, api_key=api_key)
-
-            if knowledge is None:
-                raise AgentError(
-                    "Knowledge base is not available for the specified collection."
-                )
+            knowledge = self._knowledge_provider.get_indexing_knowledge(userHash, embedding_ref, embedder)
 
             await knowledge.add_content_async(
                 name=f"upload_{content_hash}",
@@ -39,7 +38,23 @@ class Indexer:
                 metadata=metadata,
                 skip_if_exists=True,
             )
-        except AuthenticationError as e:
-            raise AgentError("Invalid OpenAI API key.") from e
+            # O Agno apenas registra falhas de indexacao, entao conferimos o resultado
+            indexed = await self._has_points(knowledge.vector_db, content_hash)
         except Exception as e:
             raise AgentError(f"Error indexing file: {str(e)}") from e
+
+        if embedder.last_error is not None or not indexed:
+            error = embedder.last_error
+            if isinstance(error, AuthenticationError):
+                raise AgentError("Chave de API inválida para o provedor de embedding.")
+            raise AgentError(f"Falha ao gerar os embeddings do documento: {error or 'nada foi indexado'}")
+
+    async def _has_points(self, vector_db, content_hash: str) -> bool:
+        query = Filter(must=[FieldCondition(key="meta_data.hash", match=MatchValue(value=content_hash))])
+        # A gravacao no Qdrant e assincrona (wait=False)
+        for _ in range(20):
+            if vector_db.client.collection_exists(vector_db.collection):
+                if vector_db.client.count(collection_name=vector_db.collection, count_filter=query).count:
+                    return True
+            await asyncio.sleep(0.5)
+        return False

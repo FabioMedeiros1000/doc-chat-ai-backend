@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from pathlib import Path
 from typing import Optional
 
 from fastapi import UploadFile
 
+from api import usage
 from api.exceptions import AgentError, UserStorageLimitError
+from config.embedder import estimate_tokens
+from config.llm_settings import get_embedder, resolve_key
+from config.providers import parse_embedding_ref
 from api.ingestion.constants import (
     ERROR_MAX_USER_STORAGE,
     ERROR_NO_TEXT,
@@ -34,7 +39,9 @@ class UploadOrchestrator:
         metadata_builder: MetadataBuilder | None = None,
         indexer: Indexer | None = None,
         job_store: JobStore | None = None,
+        usage_store: usage.UsageStore | None = None,
     ) -> None:
+        self._usage_store = usage_store or usage.UsageStore()
         self._validator = validator or UploadValidator()
         self._storage = storage or UploadStorage()
         self._extractor = extractor or TextExtractor()
@@ -47,6 +54,7 @@ class UploadOrchestrator:
         self,
         file: UploadFile,
         user_hash: str,
+        embedding_ref: str,
         max_bytes: int = MAX_USER_STORAGE_BYTES,
     ) -> UploadResult:
         filename = file.filename or ""
@@ -82,6 +90,7 @@ class UploadOrchestrator:
             size=tmp_info.size,
             file_path=str(tmp_info.path),
             metadata_hash=metadata_hash,
+            embedding_model=embedding_ref,
         )
 
         return UploadResult(
@@ -124,6 +133,17 @@ class UploadOrchestrator:
             )
             md_path = self._storage.write_temp_markdown(text)
 
+            # api_key, quando presente, e a chave da pessoa para o provedor do modelo do job
+            provider, _, _ = parse_embedding_ref(job.embedding_model)
+            key = resolve_key(provider, provider.id, api_key)
+            on_usage = None
+            if not key.owned_by_user:
+                self._usage_store.ensure_within_limit(
+                    job.user_hash, usage.EMBEDDING, extra_tokens=estimate_tokens(text)
+                )
+                on_usage = partial(self._usage_store.record, job.user_hash, usage.EMBEDDING)
+            embedder = get_embedder(job.embedding_model, key.value, on_usage=on_usage)
+
             try:
                 asyncio.run(
                     self._indexer.index_markdown_file(
@@ -131,7 +151,8 @@ class UploadOrchestrator:
                         content_hash,
                         metadata,
                         userHash=job.user_hash,
-                        api_key=api_key,
+                        embedding_ref=job.embedding_model,
+                        embedder=embedder,
                     )
                 )
             except Exception as e:

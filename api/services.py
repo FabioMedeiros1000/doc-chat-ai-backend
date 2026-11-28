@@ -1,7 +1,11 @@
+import logging
+from functools import partial
+
 from fastapi import UploadFile
 from agno.agent import RunOutput
 from agno.exceptions import ModelProviderError
-from openai import AuthenticationError
+from agno.run.base import RunStatus
+from openai import AuthenticationError, RateLimitError
 
 from schemas.chat_request import ChatRequest
 from schemas.chat_router_decision import ChatRoute, ChatRouterDecision
@@ -11,19 +15,41 @@ from schemas.chat_response import ChatResponse
 from schemas.upload_response import UploadResponse
 from schemas.delete_response import DeleteResponse
 from schemas.file_item import FileItem
+from api import usage
 from api.agno_session_cleanup import delete_agno_sessions_for_user
 from api.chat_history.store import ChatHistoryStore
-from api.exceptions import AgentError, InvalidApiKeyError, UserTokenLimitError
+from api.exceptions import AgentError, InvalidApiKeyError, ProviderRateLimitError
 from api.ingestion.constants import MAX_USER_STORAGE_BYTES
 from api.ingestion.orchestrator import UploadOrchestrator
 from api.ingestion.job_store import JobStore
 from celery_app import celery_app
-from config.env_settings import get_settings
+from config.llm_settings import LLMSelection, get_embedder, resolve_key
+from config.providers import parse_embedding_ref
 from vectordb.files_repository import FileRepository
 
 from agents.chat_responder import get_chat_responder_agent, get_chat_router_agent
 from db.session import get_session
 from vectordb.knowledge import KnowledgeProvider
+
+logger = logging.getLogger(__name__)
+
+INVALID_KEY_MESSAGE = "Chave de API inválida ou sem permissão para o provedor."
+RATE_LIMIT_MESSAGE = "O provedor do modelo recusou a requisição por limite de uso. Tente novamente mais tarde."
+
+
+NO_CREDITS_MESSAGE = "A conta no provedor do modelo está sem créditos."
+
+
+def _provider_error(status_code: int | None, message: str) -> Exception:
+    lowered = message.lower()
+    # A OpenAI responde 429 e a OpenRouter 402 quando falta saldo
+    if status_code == 402 or "insufficient_quota" in lowered or "no credits" in lowered:
+        return ProviderRateLimitError(NO_CREDITS_MESSAGE)
+    if status_code == 401 or "incorrect api key" in lowered or "invalid_api_key" in lowered:
+        return InvalidApiKeyError(INVALID_KEY_MESSAGE)
+    if status_code == 429 or "rate limit" in lowered:
+        return ProviderRateLimitError(RATE_LIMIT_MESSAGE)
+    return AgentError(f"Error executing model provider: {message}")
 
 
 class LeiService:
@@ -33,20 +59,17 @@ class LeiService:
         self._file_repository = FileRepository()
         self._job_store = JobStore()
         self._chat_history_store = ChatHistoryStore()
-        self._settings = get_settings()
+        self._usage_store = usage.UsageStore()
 
-    def chat(self, payload: ChatRequest, api_key: str | None = None) -> ChatResponse:
+    def chat(self, payload: ChatRequest, selection: LLMSelection) -> ChatResponse:
         user_hash = payload.userHash.strip() if payload.userHash else ""
         if not user_hash:
             raise AgentError("userHash is required.")
         selected_document_ids = payload.documentIds or []
 
-        effective_api_key = api_key.strip() if api_key and api_key.strip() else None
-
-        if effective_api_key is None:
-            total_tokens = self._chat_history_store.get_total_tokens_for_user(user_hash)
-            if total_tokens >= self._settings.USER_MAX_CHAT_TOKENS:
-                raise UserTokenLimitError("User token limit exceeded.")
+        uses_app_key = selection.api_key is None
+        if uses_app_key:
+            self._usage_store.ensure_within_limit(user_hash, usage.CHAT)
 
         if selected_document_ids:
             valid_hashes = self._file_repository.list_ready_content_hashes_for_user(user_hash)
@@ -57,16 +80,23 @@ class LeiService:
         route = ChatRoute.KNOWLEDGE
         router_answer: str | None = None
         try:
-            chat_router = get_chat_router_agent(api_key=effective_api_key)
+            chat_router = get_chat_router_agent(selection)
             router_result: RunOutput = chat_router.run(
                 input=payload.question,
                 user_id=user_hash,
             )
+            if uses_app_key:
+                self._record_chat_usage(user_hash, router_result)
             router_content = router_result.content
             if isinstance(router_content, ChatRouterDecision):
                 route = router_content.route
                 router_answer = router_content.answer
+            else:
+                logger.warning("Roteador sem saida estruturada (modelo %s): %.200s", selection.chat_model, router_content)
+        except InvalidApiKeyError:
+            raise
         except Exception:
+            logger.warning("Falha no roteador (modelo %s)", selection.chat_model, exc_info=True)
             route = ChatRoute.KNOWLEDGE
 
         if route == ChatRoute.SOCIAL:
@@ -79,32 +109,13 @@ class LeiService:
             run_id = None
             metrics = None
         else:
-            chat_responder = get_chat_responder_agent(
-                knowledge=self._knowledge_provider.get_knowledge(
-                    user_hash,
-                    api_key=effective_api_key,
-                    document_ids=selected_document_ids,
-                ),
-                api_key=effective_api_key,
-            )
-            try:
-                result: RunOutput = chat_responder.run(
-                    input=payload.question,
-                    user_id=user_hash,
-                    knowledge_filters={"meta_data.hash": selected_document_ids} if selected_document_ids else None,
-                )
-            except AuthenticationError as exc:
-                raise InvalidApiKeyError("Invalid OpenAI API key.") from exc
-            except ModelProviderError as exc:
-                message = str(exc).lower()
-                if "incorrect api key" in message or "invalid_api_key" in message:
-                    raise InvalidApiKeyError("Invalid OpenAI API key.") from exc
-                raise AgentError(f"Error executing model provider: {str(exc)}") from exc
-
+            result = self._answer_with_documents(user_hash, payload.question, selected_document_ids, selection)
             content = result.content if isinstance(result.content, str) else str(result.content)
             metrics = result.metrics
             model = result.model
             run_id = result.run_id
+            if uses_app_key:
+                self._record_chat_usage(user_hash, result)
 
         self._chat_history_store.create_message(
             user_hash=user_hash,
@@ -121,32 +132,92 @@ class LeiService:
             status="completed",
             model=model,
             run_id=run_id,
-            input_tokens=None if effective_api_key is not None else getattr(metrics, "input_tokens", None),
-            output_tokens=None if effective_api_key is not None else getattr(metrics, "output_tokens", None),
-            total_tokens=None if effective_api_key is not None else getattr(metrics, "total_tokens", None),
+            input_tokens=getattr(metrics, "input_tokens", None) if uses_app_key else None,
+            output_tokens=getattr(metrics, "output_tokens", None) if uses_app_key else None,
+            total_tokens=getattr(metrics, "total_tokens", None) if uses_app_key else None,
         )
 
         return ChatResponse(answer=content)
 
+    def _record_chat_usage(self, user_hash: str, result: RunOutput) -> None:
+        self._usage_store.record(user_hash, usage.CHAT, getattr(result.metrics, "total_tokens", None))
+
+    def _build_search_sources(
+        self,
+        user_hash: str,
+        document_ids: list[str],
+        selection: LLMSelection,
+    ) -> list:
+        """Um embedder por modelo presente nos documentos consultados."""
+        grouped = self._file_repository.list_ready_documents_by_model(user_hash, set(document_ids) or None)
+        sources = []
+        for embedding_ref, content_hashes in grouped.items():
+            provider, _, _ = parse_embedding_ref(embedding_ref)
+            key = resolve_key(provider, selection.provider_id, selection.api_key)
+            on_usage = None
+            if not key.owned_by_user:
+                self._usage_store.ensure_within_limit(user_hash, usage.EMBEDDING)
+                on_usage = partial(self._usage_store.record, user_hash, usage.EMBEDDING)
+            sources.append((embedding_ref, get_embedder(embedding_ref, key.value, on_usage), content_hashes))
+        return sources
+
+    def _answer_with_documents(
+        self,
+        user_hash: str,
+        question: str,
+        document_ids: list[str],
+        selection: LLMSelection,
+    ) -> RunOutput:
+        sources = self._build_search_sources(user_hash, document_ids, selection)
+        knowledge = self._knowledge_provider.get_search_knowledge(user_hash, sources) if sources else None
+        agent = get_chat_responder_agent(knowledge=knowledge, selection=selection)
+
+        try:
+            result: RunOutput = agent.run(
+                input=question,
+                user_id=user_hash,
+                knowledge_filters={"meta_data.hash": document_ids} if document_ids else None,
+            )
+        except AuthenticationError as exc:
+            raise InvalidApiKeyError(INVALID_KEY_MESSAGE) from exc
+        except RateLimitError as exc:
+            raise _provider_error(429, str(exc)) from exc
+        except ModelProviderError as exc:
+            raise _provider_error(exc.status_code, str(exc)) from exc
+
+        # Sem isto, uma falha na busca viraria uma resposta sem os documentos
+        if knowledge is not None and knowledge.vector_db.errors:
+            _, error = knowledge.vector_db.errors[0]
+            raise _provider_error(getattr(error, "status_code", None), str(error)) from error
+        if result.status == RunStatus.error:
+            raise _provider_error(None, str(result.content))
+
+        return result
+
     async def enqueue_upload(
         self,
         file: UploadFile,
+        selection: LLMSelection,
         userHash: str | None = None,
-        api_key: str | None = None,
     ) -> UploadResponse:
         if not userHash or not userHash.strip():
             raise AgentError("userHash is required.")
         normalized_user_hash = userHash.strip()
-        effective_api_key = api_key.strip() if api_key and api_key.strip() else None
+
+        provider, _, _ = parse_embedding_ref(selection.embedding_ref)
+        key = resolve_key(provider, selection.provider_id, selection.api_key)
+        if not key.owned_by_user:
+            self._usage_store.ensure_within_limit(normalized_user_hash, usage.EMBEDDING)
 
         result = await self._upload_orchestrator.enqueue_upload(
             file,
             normalized_user_hash,
+            embedding_ref=selection.embedding_ref,
             max_bytes=MAX_USER_STORAGE_BYTES,
         )
 
         if not result.is_existing and result.job_id:
-            celery_app.send_task("process_upload", args=[result.job_id, effective_api_key])
+            celery_app.send_task("process_upload", args=[result.job_id, selection.api_key])
 
         return UploadResponse(
             success=result.success,

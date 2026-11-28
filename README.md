@@ -79,6 +79,22 @@ uvicorn api.main:app
 O histórico/sessão do Agno é persistido no mesmo banco definido em `MYSQL_DATABASE`.
 Ao subir a API pela primeira vez, a biblioteca cria automaticamente as tabelas auxiliares dela nesse schema, como `agno_sessions`.
 
+### Provedores e modelos
+
+O cadastro fica em `config/providers.py` e é exposto em `GET /providers`. O padrão do app é a OpenRouter.
+
+```env
+OPENROUTER_API_KEY=<chave do app>
+# Opcional: necessaria para buscar documentos indexados com embeddings da OpenAI
+OPENAI_API_KEY=<chave do app>
+```
+
+Após atualizar o projeto, aplique as migrações:
+
+```powershell
+alembic upgrade head
+```
+
 ### Histórico do chat e limite de tokens
 
 O histórico do chat da aplicação é salvo na tabela `chat_messages`.
@@ -94,19 +110,25 @@ O endpoint abaixo apaga todo o histórico do usuário:
 DELETE /chat/history?userHash=<USER_HASH>
 ```
 
-O limite acumulado de tokens por usuário pode ser configurado com a variável:
+Os limites acumulados por usuário para o que é pago com a chave do app são:
 
 ```env
 USER_MAX_CHAT_TOKENS=50000
+USER_MAX_EMBEDDING_TOKENS=100000
 ```
 
-No `POST /chat`, você também pode enviar uma chave própria da OpenAI no header abaixo:
+O consumo fica na tabela `usage_events` e não é zerado ao apagar histórico ou arquivos.
+
+No `POST /chat` e no `POST /upload`, é possível enviar uma chave própria:
 
 ```http
-X-OpenAI-API-Key: <OPENAI_API_KEY>
+X-LLM-Provider: openrouter | openai
+X-LLM-API-Key: <chave do usuario>
+X-LLM-Chat-Model: <modelo do cadastro>
+X-LLM-Embedding-Model: <modelo do cadastro>
 ```
 
-Quando esse header é enviado, a requisição usa a chave do usuário e ignora o limite acumulado de tokens da aplicação.
+O que usa a chave do usuário não conta nos limites. Documentos indexados com outro provedor continuam sendo buscados com o modelo original, usando a chave do app.
 
 No body do `POST /chat`, você pode filtrar quais documentos serão considerados na resposta:
 
@@ -121,7 +143,7 @@ No body do `POST /chat`, você pode filtrar quais documentos serão considerados
 Os valores de `documentIds` devem ser IDs retornados em `GET /files` (`id = content_hash`) e pertencentes ao mesmo usuário.
 Quando `documentIds` não é enviado (ou vem vazio), o comportamento continua igual ao atual: o chat considera todos os documentos do usuário.
 
-No `POST /upload`, o mesmo header pode ser enviado para que os embeddings sejam gerados com a chave do usuário. Nesse caso, o limite de armazenamento do usuário continua sendo aplicado normalmente.
+O limite de armazenamento do usuário se aplica com ou sem chave própria.
 
 ### Subir o celery
 

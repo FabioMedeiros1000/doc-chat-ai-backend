@@ -22,6 +22,7 @@ class JobStore:
         size: int,
         file_path: str,
         metadata_hash: str,
+        embedding_model: str,
     ) -> IngestionJob:
         job_id = f"job_{uuid4().hex}"
         now = self._utc_now()
@@ -33,6 +34,7 @@ class JobStore:
             size=size,
             file_path=file_path,
             metadata_hash=metadata_hash,
+            embedding_model=embedding_model,
             status="queued",
             error_message=None,
             content_hash=None,

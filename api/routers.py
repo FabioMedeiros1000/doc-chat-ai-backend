@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, Header, status, HTTPException, UploadFile, File, Form, Query
+from fastapi import APIRouter, Depends, status, HTTPException, UploadFile, File, Form, Query
 from functools import lru_cache
 
+from schemas.providers_response import ProviderItem, ProvidersResponse
 from schemas.chat_request import ChatRequest
 from schemas.chat_history_delete_response import ChatHistoryDeleteResponse
 from schemas.chat_message_item import ChatMessageItem
@@ -9,9 +10,33 @@ from schemas.upload_response import UploadResponse
 from schemas.delete_response import DeleteResponse
 from schemas.file_item import FileItem
 from api.services import LeiService
-from api.exceptions import AgentError, InvalidApiKeyError, UserStorageLimitError, UserTokenLimitError
+from api.exceptions import (
+    AgentError,
+    InvalidApiKeyError,
+    ProviderRateLimitError,
+    UserStorageLimitError,
+    UserTokenLimitError,
+)
+from api.llm_headers import get_llm_selection
+from config.llm_settings import LLMSelection
+from config.providers import DEFAULT_PROVIDER_ID, PROVIDERS
 
 router = APIRouter()
+
+@router.get("/providers", response_model=ProvidersResponse)
+def list_providers():
+    return ProvidersResponse(
+        default_provider=DEFAULT_PROVIDER_ID,
+        providers=[
+            ProviderItem(
+                id=provider.id,
+                label=provider.label,
+                chat_models=list(provider.chat_models),
+                embedding_models=list(provider.embedding_models),
+            )
+            for provider in PROVIDERS.values()
+        ],
+    )
 
 @lru_cache
 def get_law_service() -> LeiService:
@@ -25,7 +50,7 @@ def get_law_service() -> LeiService:
 async def upload_file(
     file: UploadFile = File(...),
     userHash: str | None = Form(None),
-    x_openai_api_key: str | None = Header(None, alias="X-OpenAI-API-Key"),
+    selection: LLMSelection = Depends(get_llm_selection),
     service: LeiService = Depends(get_law_service),
 ):
     if not userHash or not userHash.strip():
@@ -36,8 +61,13 @@ async def upload_file(
     try:
         return await service.enqueue_upload(
             file,
+            selection,
             userHash=userHash,
-            api_key=x_openai_api_key,
+        )
+    except UserTokenLimitError as e:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(e),
         )
     except UserStorageLimitError as e:
         raise HTTPException(
@@ -62,12 +92,12 @@ async def upload_file(
 )
 def chat(
     payload: ChatRequest,
-    x_openai_api_key: str | None = Header(None, alias="X-OpenAI-API-Key"),
+    selection: LLMSelection = Depends(get_llm_selection),
     service: LeiService = Depends(get_law_service),
 ):
     try:
-        return service.chat(payload, api_key=x_openai_api_key)
-    except UserTokenLimitError as e:
+        return service.chat(payload, selection)
+    except (UserTokenLimitError, ProviderRateLimitError) as e:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(e),
