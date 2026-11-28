@@ -44,3 +44,6 @@ Thumbs.db
 
 # Cursor files
 .cursorrules
+
+# Clone do repositorio do Agno, apenas para consulta
+/agno/
