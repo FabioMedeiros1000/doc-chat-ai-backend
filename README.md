@@ -157,6 +157,20 @@ Quando `documentIds` não é enviado (ou vem vazio), o comportamento continua ig
 
 O limite de armazenamento do usuário se aplica com ou sem chave própria.
 
+### Resposta em streaming
+
+`POST /chat/stream` aceita o mesmo body e headers do `POST /chat` e responde com Server-Sent Events:
+
+| Evento | Dados |
+|---|---|
+| `status` | `{"stage": ..., "documents": [...]}`. Etapas: `routing`, `searching`, `analyzing`, `searching_again`, `writing`. Descarta o texto parcial já recebido |
+| `token` | `{"text": ...}` |
+| `done` | `{"answer": ...}` |
+| `error` | `{"status": ..., "detail": ...}` |
+
+Limite de tokens atingido e documentos inválidos são recusados antes do stream, com o erro HTTP normal.
+Se a conexão cair, a resposta é concluída e gravada no histórico mesmo assim.
+
 ### Subir o celery
 
 ```powershell

@@ -18,6 +18,7 @@ from schemas.upload_response import UploadResponse
 from schemas.delete_response import DeleteResponse
 from schemas.file_item import FileItem
 from api import usage
+from api.chat_progress import ROUTING, SEARCHING, Emit, consume_agent_stream, emit_status
 from api.agno_session_cleanup import delete_agno_sessions_for_user
 from api.chat_history.store import ChatHistoryStore
 from api.exceptions import AgentError, IncompatibleDocumentsError, InvalidApiKeyError
@@ -55,18 +56,36 @@ class LeiService:
         self._usage_store = usage.UsageStore()
         self._reindexer = Reindexer()
 
-    def chat(self, payload: ChatRequest, selection: LLMSelection) -> ChatResponse:
+    def check_chat_request(self, payload: ChatRequest, selection: LLMSelection) -> str:
+        """Recusas que precisam virar erro HTTP antes de qualquer resposta. Devolve o userHash."""
         user_hash = payload.userHash.strip() if payload.userHash else ""
         if not user_hash:
             raise AgentError("userHash is required.")
-        selected_document_ids = payload.documentIds or []
 
-        uses_app_key = selection.api_key is None
-        if uses_app_key:
+        if selection.api_key is None:
             self._usage_store.ensure_within_limit(user_hash, usage.CHAT)
 
-        if selected_document_ids:
-            self._validate_selected_documents(user_hash, selected_document_ids, selection)
+        if payload.documentIds:
+            self._validate_selected_documents(user_hash, payload.documentIds, selection)
+
+        return user_hash
+
+    def chat(self, payload: ChatRequest, selection: LLMSelection) -> ChatResponse:
+        user_hash = self.check_chat_request(payload, selection)
+        return self.answer_chat(user_hash, payload, selection)
+
+    def answer_chat(
+        self,
+        user_hash: str,
+        payload: ChatRequest,
+        selection: LLMSelection,
+        emit: Emit | None = None,
+    ) -> ChatResponse:
+        """Roteia, responde e grava. Com emit, avisa o progresso e envia o texto aos poucos."""
+        selected_document_ids = payload.documentIds or []
+        uses_app_key = selection.api_key is None
+        if emit:
+            emit_status(emit, ROUTING)
 
         route = ChatRoute.KNOWLEDGE
         router_answer: str | None = None
@@ -101,7 +120,7 @@ class LeiService:
             )
         else:
             result = self._answer_with_documents(
-                user_hash, payload.question, selected_document_ids, selection, chat_selection
+                user_hash, payload.question, selected_document_ids, selection, chat_selection, emit
             )
             if result is None:
                 content = NO_COMPATIBLE_DOCUMENTS
@@ -211,6 +230,7 @@ class LeiService:
         document_ids: list[str],
         selection: LLMSelection,
         chat_selection: LLMSelection,
+        emit: Emit | None = None,
     ) -> RunOutput | None:
         """Busca so nos documentos do modelo de embedding atual. None quando existem documentos, mas nenhum serve."""
         grouped = self._file_repository.list_ready_documents_by_model(user_hash, set(document_ids) or None)
@@ -219,16 +239,27 @@ class LeiService:
             return None
 
         knowledge = None
+        names: dict[str, str] = {}
         if compatible:
             source = self._build_search_source(user_hash, compatible, selection)
             knowledge = self._knowledge_provider.get_search_knowledge(user_hash, [source])
+            if emit:
+                names = self._file_repository.get_document_names(user_hash, compatible)
 
         def run(current: LLMSelection) -> RunOutput:
-            return get_chat_responder_agent(knowledge=knowledge, selection=current).run(
-                input=question,
-                user_id=user_hash,
-                knowledge_filters={"meta_data.hash": document_ids} if document_ids else None,
-            )
+            agent = get_chat_responder_agent(knowledge=knowledge, selection=current)
+            arguments = {
+                "input": question,
+                "user_id": user_hash,
+                "knowledge_filters": {"meta_data.hash": document_ids} if document_ids else None,
+            }
+            if emit is None:
+                return agent.run(**arguments)
+
+            if knowledge is not None:
+                emit_status(emit, SEARCHING, list(names.values()))
+            events = agent.run(**arguments, stream=True, stream_events=True, yield_run_output=True)
+            return consume_agent_stream(events, emit, knowledge, names)
 
         try:
             result, _ = self._run_chat(chat_selection, run)

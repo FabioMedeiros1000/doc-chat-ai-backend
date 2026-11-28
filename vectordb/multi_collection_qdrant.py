@@ -23,6 +23,8 @@ class MultiCollectionQdrant(FilteredQdrant):
         self._sources = list(sources)
         # Knowledge.search engole excecoes, entao o chamador consulta esta lista
         self.errors: List[Tuple[FilteredQdrant, Exception]] = []
+        # Trechos da ultima busca, para avisar de quais documentos vieram
+        self.last_results: List[Document] = []
 
     def exists(self) -> bool:
         # Impede o Knowledge de criar colecoes vazias durante uma busca
@@ -52,7 +54,8 @@ class MultiCollectionQdrant(FilteredQdrant):
                 documents.setdefault(key, document)
 
         ranked = sorted(scores, key=scores.__getitem__, reverse=True)
-        return [documents[key] for key in ranked[:limit]]
+        self.last_results = [documents[key] for key in ranked[:limit]]
+        return self.last_results
 
     async def async_search(
         self,

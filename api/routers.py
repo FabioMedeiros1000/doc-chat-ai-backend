@@ -1,4 +1,7 @@
+import logging
+
 from fastapi import APIRouter, Depends, status, HTTPException, UploadFile, File, Form, Query
+from fastapi.responses import StreamingResponse
 from functools import lru_cache
 
 from schemas.providers_response import ProviderItem, ProvidersResponse
@@ -9,6 +12,7 @@ from schemas.chat_response import ChatResponse
 from schemas.upload_response import UploadResponse
 from schemas.delete_response import DeleteResponse
 from schemas.file_item import FileItem
+from api.chat_stream import stream_chat
 from api.services import LeiService
 from api.exceptions import (
     AgentError,
@@ -24,6 +28,7 @@ from config.llm_settings import LLMSelection
 from config.providers import DEFAULT_PROVIDER_ID, PROVIDERS
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 @router.get("/providers", response_model=ProvidersResponse)
 def list_providers():
@@ -87,6 +92,26 @@ async def upload_file(
             detail=str(e)
         )
 
+CHAT_ERROR_STATUS = {
+    IncompatibleDocumentsError: status.HTTP_409_CONFLICT,
+    ProviderUnavailableError: status.HTTP_503_SERVICE_UNAVAILABLE,
+    UserTokenLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
+    ProviderRateLimitError: status.HTTP_429_TOO_MANY_REQUESTS,
+    UserStorageLimitError: status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+    InvalidApiKeyError: status.HTTP_401_UNAUTHORIZED,
+    AgentError: status.HTTP_502_BAD_GATEWAY,
+}
+CHAT_ERRORS = tuple(CHAT_ERROR_STATUS)
+
+
+def describe_chat_error(error: Exception) -> tuple[int, str]:
+    code = CHAT_ERROR_STATUS.get(type(error))
+    if code is None:
+        logger.error("Falha inesperada no chat", exc_info=error)
+        return status.HTTP_500_INTERNAL_SERVER_ERROR, "Erro inesperado ao responder."
+    return code, str(error)
+
+
 @router.post(
     "/chat",
     response_model=ChatResponse,
@@ -99,36 +124,37 @@ def chat(
 ):
     try:
         return service.chat(payload, selection)
-    except IncompatibleDocumentsError as e:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=str(e),
-        )
-    except ProviderUnavailableError as e:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(e),
-        )
-    except (UserTokenLimitError, ProviderRateLimitError) as e:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(e),
-        )
-    except UserStorageLimitError as e:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=str(e),
-        )
-    except InvalidApiKeyError as e:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(e),
-        )
-    except AgentError as e:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=str(e)
-        )
+    except CHAT_ERRORS as e:
+        code, detail = describe_chat_error(e)
+        raise HTTPException(status_code=code, detail=detail)
+
+@router.post(
+    "/chat/stream",
+    status_code=status.HTTP_200_OK,
+    response_class=StreamingResponse,
+)
+def chat_stream(
+    payload: ChatRequest,
+    selection: LLMSelection = Depends(get_llm_selection),
+    service: LeiService = Depends(get_law_service),
+):
+    """Mesmo chat de /chat, com os eventos status, token, done e error."""
+    try:
+        user_hash = service.check_chat_request(payload, selection)
+    except CHAT_ERRORS as e:
+        code, detail = describe_chat_error(e)
+        raise HTTPException(status_code=code, detail=detail)
+
+    events = stream_chat(
+        lambda emit: service.answer_chat(user_hash, payload, selection, emit),
+        describe_chat_error,
+    )
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        # Impede que um proxy segure os eventos ate o fim
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 @router.get(
     "/chat/history",
