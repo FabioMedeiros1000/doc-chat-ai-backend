@@ -10,6 +10,7 @@ from db.models import IngestionJob
 from db.session import get_session
 from schemas.file_item import FileItem
 from vectordb.client_factory import VectorDbClientFactory
+from vectordb.collections import collection_name
 
 
 class FileRepository:
@@ -70,6 +71,40 @@ class FileRepository:
 
         return {row for row in rows if row}
 
+    def list_ready_documents_by_model(self, user_hash: str, content_hashes: Set[str] | None = None) -> Dict[str, List[str]]:
+        """embedding_ref -> hashes dos documentos prontos indexados com ele."""
+        session = get_session()
+        try:
+            stmt = (
+                select(IngestionJob.embedding_model, IngestionJob.content_hash)
+                .where(IngestionJob.user_hash == user_hash.strip())
+                .where(IngestionJob.status == "ready")
+                .where(IngestionJob.content_hash.is_not(None))
+                .distinct()
+            )
+            if content_hashes:
+                stmt = stmt.where(IngestionJob.content_hash.in_(content_hashes))
+            rows = list(session.execute(stmt).all())
+        finally:
+            session.close()
+
+        grouped: Dict[str, List[str]] = {}
+        for embedding_ref, content_hash in rows:
+            grouped.setdefault(embedding_ref, []).append(content_hash)
+        return grouped
+
+    def _list_models_for_document(self, user_hash: str, content_hash: str) -> Set[str]:
+        session = get_session()
+        try:
+            stmt = (
+                select(IngestionJob.embedding_model)
+                .where(IngestionJob.user_hash == user_hash)
+                .where(IngestionJob.content_hash == content_hash)
+            )
+            return set(session.execute(stmt).scalars().all())
+        finally:
+            session.close()
+
     def delete_file_for_user(self, user_hash: str, content_hash: str) -> None:
         if not user_hash or not user_hash.strip():
             raise AgentError("userHash is required.")
@@ -77,21 +112,21 @@ class FileRepository:
             raise AgentError("content_hash is required.")
 
         client = self._client_factory.get_client()
-        collection_name = user_hash.strip()
-
         try:
-            if not self._client_factory.collection_exists(client, collection_name):
-                return
-            client.delete(
-                collection_name=collection_name,
-                points_selector=Filter(
-                    must=[
-                        FieldCondition(
-                            key="meta_data.hash",
-                            match=MatchValue(value=content_hash.strip()),
-                        )
-                    ]
-                ),
-            )
+            for embedding_ref in self._list_models_for_document(user_hash.strip(), content_hash.strip()):
+                name = collection_name(user_hash.strip(), embedding_ref)
+                if not self._client_factory.collection_exists(client, name):
+                    continue
+                client.delete(
+                    collection_name=name,
+                    points_selector=Filter(
+                        must=[
+                            FieldCondition(
+                                key="meta_data.hash",
+                                match=MatchValue(value=content_hash.strip()),
+                            )
+                        ]
+                    ),
+                )
         except Exception as exc:
             raise AgentError(f"Error deleting file for user: {str(exc)}") from exc

@@ -1,36 +1,36 @@
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import List, Sequence, Tuple
 
 from agno.knowledge.knowledge import Knowledge
 
+from config.embedder import StrictEmbedder
 from vectordb.connection import VectorDbConnection
+from vectordb.filtered_qdrant import FilteredQdrant
+
+
+# Trechos devolvidos por busca (o padrao do Agno e 10)
+SEARCH_MAX_RESULTS = 5
 
 
 class KnowledgeProvider:
     def __init__(self, vector_db_connection: VectorDbConnection | None = None) -> None:
         self._vector_db_connection = vector_db_connection or VectorDbConnection()
 
-    def _normalize_user_hash(self, user_hash: str | None) -> str | None:
-        if user_hash and user_hash.strip():
-            return user_hash.strip()
-        return None
+    def _build(self, userHash: str, vector_db: FilteredQdrant) -> Knowledge:
+        return Knowledge(
+            name=userHash,
+            description=f"Vector store do usuario com a hash {userHash}",
+            vector_db=vector_db,
+            max_results=SEARCH_MAX_RESULTS,
+        )
 
-    def get_knowledge(
+    def get_indexing_knowledge(self, userHash: str, embedding_ref: str, embedder: StrictEmbedder) -> Knowledge:
+        return self._build(userHash, self._vector_db_connection.get_vector_db(userHash, embedding_ref, embedder))
+
+    def get_search_knowledge(
         self,
-        userHash: str | None = None,
-        api_key: Optional[str] = None,
-        document_ids: Optional[Sequence[str]] = None,
-    ) -> Knowledge | None:
-        normalized = self._normalize_user_hash(userHash)
-        if normalized:
-            return Knowledge(
-                name=userHash,
-                description=f"Vector store do usuario com a hash {userHash}",
-                vector_db=self._vector_db_connection.get_vector_db(
-                    userHash=normalized,
-                    api_key=api_key,
-                    document_ids=document_ids,
-                ),
-            )
-        return None
+        userHash: str,
+        sources: Sequence[Tuple[str, StrictEmbedder, List[str]]],
+    ) -> Knowledge:
+        return self._build(userHash, self._vector_db_connection.get_search_db(userHash, sources))

@@ -16,3 +16,13 @@ class UserTokenLimitError(Exception):
 class InvalidApiKeyError(Exception):
     """Chave de API invalida para o provider"""
     pass
+
+
+class InvalidSelectionError(Exception):
+    """Provedor ou modelo escolhido nao existe no cadastro"""
+    pass
+
+
+class ProviderRateLimitError(Exception):
+    """O provedor recusou a requisicao por limite de uso"""
+    pass

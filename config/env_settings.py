@@ -9,7 +9,8 @@ class Settings(BaseSettings):
     """
     Configurações gerais do projeto — centralização de variáveis de ambiente.
     """
-    OPENAI_API_KEY: str = Field(..., env="OPENAI_API_KEY")
+    OPENAI_API_KEY: str | None = Field(None, env="OPENAI_API_KEY")
+    OPENROUTER_API_KEY: str | None = Field(None, env="OPENROUTER_API_KEY")
     QDRANT_URL: str = Field(..., env="QDRANT_URL")
     LLM_TTL_HOURS: int = Field(..., env="LLM_TTL_HOURS")
     API_PORT: int = Field(..., env="API_PORT")
@@ -22,6 +23,8 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = Field(..., env="CELERY_BROKER_URL")
     CELERY_RESULT_BACKEND: str = Field(..., env="CELERY_RESULT_BACKEND")
     USER_MAX_CHAT_TOKENS: int = Field(4000, env="USER_MAX_CHAT_TOKENS")
+    # Valor provisorio, a definir
+    USER_MAX_EMBEDDING_TOKENS: int = Field(100000, env="USER_MAX_EMBEDDING_TOKENS")
 
     model_config = {
         "env_file": ".env",

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.exceptions import AgentError
@@ -89,24 +89,6 @@ class ChatHistoryStore:
             )
             for message in messages
         ]
-
-    def get_total_tokens_for_user(self, user_hash: str) -> int:
-        normalized_user_hash = user_hash.strip() if user_hash else ""
-        if not normalized_user_hash:
-            raise AgentError("userHash is required.")
-
-        session = get_session()
-        try:
-            stmt = (
-                select(func.coalesce(func.sum(ChatMessage.total_tokens), 0))
-                .where(ChatMessage.user_hash == normalized_user_hash)
-                .where(ChatMessage.role == "assistant")
-                .where(ChatMessage.status == "completed")
-            )
-            result = session.execute(stmt).scalar_one()
-            return int(result or 0)
-        finally:
-            session.close()
 
     def delete_messages_for_user_in_session(self, session: Session, user_hash: str) -> int:
         normalized_user_hash = user_hash.strip() if user_hash else ""

@@ -18,8 +18,22 @@ class IngestionJob(Base):
     error_message = Column(Text, nullable=True)
     content_hash = Column(String(128), nullable=True, index=True)
     metadata_hash = Column(String(128), nullable=False, index=True)
+    # formato "provedor:modelo"
+    embedding_model = Column(String(160), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class UsageEvent(Base):
+    """Consumo pago com a chave do app. Nao e apagado junto com historico ou arquivos."""
+
+    __tablename__ = "usage_events"
+
+    event_id = Column(Integer, primary_key=True, autoincrement=True)
+    user_hash = Column(String(128), nullable=False)
+    kind = Column(String(16), nullable=False)
+    tokens = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
 class ChatMessage(Base):
