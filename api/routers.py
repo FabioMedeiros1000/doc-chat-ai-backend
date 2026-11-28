@@ -12,8 +12,10 @@ from schemas.file_item import FileItem
 from api.services import LeiService
 from api.exceptions import (
     AgentError,
+    IncompatibleDocumentsError,
     InvalidApiKeyError,
     ProviderRateLimitError,
+    ProviderUnavailableError,
     UserStorageLimitError,
     UserTokenLimitError,
 )
@@ -97,6 +99,16 @@ def chat(
 ):
     try:
         return service.chat(payload, selection)
+    except IncompatibleDocumentsError as e:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
+    except ProviderUnavailableError as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(e),
+        )
     except (UserTokenLimitError, ProviderRateLimitError) as e:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -169,6 +181,7 @@ def delete_chat_history(
 )
 def list_files(
     userHash: str = Query(...),
+    selection: LLMSelection = Depends(get_llm_selection),
     service: LeiService = Depends(get_law_service),
 ):
     if not userHash or not userHash.strip():
@@ -177,7 +190,7 @@ def list_files(
             detail="userHash is required.",
         )
     try:
-        files = service.list_files(userHash)
+        files = service.list_files(userHash, selection)
     except UserStorageLimitError as e:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -189,6 +202,40 @@ def list_files(
             detail=str(e)
         )
     return files
+
+@router.post(
+    "/files/{file_id}/reindex",
+    response_model=UploadResponse,
+    status_code=status.HTTP_200_OK,
+)
+def reindex_file(
+    file_id: str,
+    userHash: str = Query(...),
+    selection: LLMSelection = Depends(get_llm_selection),
+    service: LeiService = Depends(get_law_service),
+):
+    if not userHash or not userHash.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="userHash is required.",
+        )
+    try:
+        return service.enqueue_reindex(file_id, userHash, selection)
+    except UserTokenLimitError as e:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(e),
+        )
+    except InvalidApiKeyError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=str(e),
+        )
+    except AgentError as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(e)
+        )
 
 @router.delete(
     "/files/{file_id}",

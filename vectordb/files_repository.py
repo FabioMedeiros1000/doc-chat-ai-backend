@@ -1,11 +1,13 @@
 ﻿from __future__ import annotations
 
+from datetime import datetime
 from typing import Dict, List, Set
 
 from qdrant_client.http.models import FieldCondition, Filter, MatchValue
 from sqlalchemy import select
 
 from api.exceptions import AgentError
+from config.providers import describe_embedding_ref
 from db.models import IngestionJob
 from db.session import get_session
 from schemas.file_item import FileItem
@@ -13,11 +15,15 @@ from vectordb.client_factory import VectorDbClientFactory
 from vectordb.collections import collection_name
 
 
+# Documentos enviados antes disso foram divididos com perda de texto
+LOSSLESS_CHUNKING_SINCE = datetime(2026, 11, 27)
+
+
 class FileRepository:
     def __init__(self, client_factory: VectorDbClientFactory | None = None) -> None:
         self._client_factory = client_factory or VectorDbClientFactory()
 
-    def list_files_for_user(self, user_hash: str) -> List[FileItem]:
+    def list_files_for_user(self, user_hash: str, current_ref: str) -> List[FileItem]:
         if not user_hash or not user_hash.strip():
             raise AgentError("userHash is required.")
 
@@ -37,7 +43,8 @@ class FileRepository:
 
         seen_hashes: Dict[str, bool] = {}
         items: List[FileItem] = []
-        for job in jobs:
+        # Havendo o mesmo documento em dois modelos, mostra o compativel
+        for job in sorted(jobs, key=lambda item: item.embedding_model != current_ref):
             if job.status == "ready" and job.content_hash:
                 if seen_hashes.get(job.content_hash):
                     continue
@@ -48,7 +55,10 @@ class FileRepository:
                     name=job.filename,
                     status=job.status,
                     job_id=job.job_id,
-                    error_message=job.error_message,
+                    error_message=job.error_message or None,
+                    embedding_model=describe_embedding_ref(job.embedding_model),
+                    compatible=job.embedding_model == current_ref,
+                    recommend_reupload=job.created_at.replace(tzinfo=None) < LOSSLESS_CHUNKING_SINCE,
                 )
             )
         return items

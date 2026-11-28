@@ -3,12 +3,13 @@ from pathlib import Path
 from typing import Dict
 
 from agno.knowledge.reader.markdown_reader import MarkdownReader
-from openai import AuthenticationError
 from qdrant_client.http.models import FieldCondition, Filter, MatchValue
 
 from api.exceptions import AgentError
 from api.ingestion.chunking import LosslessRecursiveChunking
-from config.embedder import StrictEmbedder
+from api.provider_errors import provider_error
+from config.embedder import StrictEmbedding
+from config.providers import parse_embedding_ref
 from vectordb.knowledge import KnowledgeProvider
 
 
@@ -23,7 +24,7 @@ class Indexer:
         metadata: Dict,
         userHash: str,
         embedding_ref: str,
-        embedder: StrictEmbedder,
+        embedder: StrictEmbedding,
     ) -> None:
         try:
             reader = MarkdownReader(
@@ -44,10 +45,9 @@ class Indexer:
             raise AgentError(f"Error indexing file: {str(e)}") from e
 
         if embedder.last_error is not None or not indexed:
-            error = embedder.last_error
-            if isinstance(error, AuthenticationError):
-                raise AgentError("Chave de API inválida para o provedor de embedding.")
-            raise AgentError(f"Falha ao gerar os embeddings do documento: {error or 'nada foi indexado'}")
+            provider, _, _ = parse_embedding_ref(embedding_ref)
+            error = embedder.last_error or "nada foi indexado"
+            raise AgentError(str(provider_error(provider.label, error, "Falha ao indexar o documento")))
 
     async def _has_points(self, vector_db, content_hash: str) -> bool:
         query = Filter(must=[FieldCondition(key="meta_data.hash", match=MatchValue(value=content_hash))])
