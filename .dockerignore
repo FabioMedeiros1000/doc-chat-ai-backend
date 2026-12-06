@@ -1,0 +1,25 @@
+# Fora da imagem: dados locais, segredos e arquivos que só servem para desenvolvimento
+.git
+.gitignore
+.venv
+__pycache__
+*.py[oc]
+.env
+.env.*
+!.env.example
+
+# Clone do Agno (só para consulta) e dados dos containers
+agno
+db/mysql
+qdrant_data
+qdrant_config
+
+# Documentação e ferramentas de editor
+docs
+README.md
+.vscode
+.idea
+.cursorrules
+.pytest_cache
+.mypy_cache
+.ruff_cache

@@ -1,178 +1,215 @@
-## Guia de Uso do Projeto
+# Doc Chat AI — chat com RAG sobre os seus documentos
 
-Este README descreve os principais comandos para executar as etapas do projeto, desde a coleta de conteúdo até a execução dos agentes e da API.
+Envie PDFs, DOCX ou TXT e converse com eles: o app divide os arquivos em trechos, guarda os vetores num banco
+vetorial e, a cada pergunta, busca os trechos relevantes para o modelo responder citando o que está nos seus
+documentos. A resposta chega aos poucos (streaming) e mostra as etapas: buscando, analisando, escrevendo.
 
----
+Este repositório é o **backend** (FastAPI, Celery, Agno, MySQL, Qdrant, Redis) e também traz o `docker compose`
+que sobe o projeto inteiro. O **frontend** (Vite, React, TypeScript, shadcn/ui) fica em
+[doc-chat-ai](https://github.com/FabioMedeiros1000/doc-chat-ai).
 
-### Gerar arquivos Markdown a partir do Firecrawl
+<!-- Para o portfólio: grave um GIF curto (upload, indexação, pergunta com streaming), salve em docs/img/demo.gif
+     e mostre aqui com: ![Demonstração](docs/img/demo.gif) -->
 
-Utilize o comando abaixo para realizar o scraping de um site e gerar um arquivo Markdown com o conteúdo extraído:
+> **English summary:** a RAG chat app. Upload PDF/DOCX/TXT files, ask questions, get streamed answers grounded in
+> your documents. Run everything with `docker compose up --build` and open <http://localhost:8080>. You bring your
+> own Gemini API key (free at <https://aistudio.google.com/apikey>), so the app costs nothing to host or try.
 
-```powershell
-python -m scripts.scraping "<URL_SITE>" "<NOME_ARQUIVO>.md"
+## Começo rápido
+
+Requisito: [Docker Desktop](https://www.docker.com/products/docker-desktop/) (ou Docker Engine com o plugin
+Compose recente; testado com o Compose 5.0.1). Não precisa instalar Python nem Node.
+
+```bash
+git clone https://github.com/FabioMedeiros1000/doc-chat-ai-backend.git
+cd doc-chat-ai-backend
+docker compose up --build
 ```
 
-### Vetorizar arquivos no banco vetorial
+Quando os logs se acalmarem, abra **<http://localhost:8080>**.
 
-Após gerar os arquivos Markdown, execute o comando abaixo para indexar o conteúdo no banco vetorial:
+1. No cartão **Chave de API** da tela, escolha o provedor (Gemini), cole a **sua chave** e clique em
+   **Salvar na sessão**. Para criar uma chave gratuita, entre em <https://aistudio.google.com/apikey>. A chave fica só na aba do navegador (`sessionStorage`) e é enviada à API
+   a cada requisição; o app não a grava em banco de dados.
+2. Envie um documento (até 7 MB por usuário no total) e espere o status ficar **Pronto**.
+3. Faça perguntas sobre o conteúdo.
 
-```powershell
-python -m scripts.index_laws
+A primeira subida demora alguns minutos, porque baixa as imagens e compila o frontend. As seguintes levam segundos.
+
+Para parar: `docker compose down` (mantém os dados) ou `docker compose down -v` (apaga bancos e uploads).
+
+> **Privacidade:** no plano gratuito do Gemini, o Google pode usar o conteúdo enviado para melhorar os produtos
+> dele. Não envie documentos sensíveis. Veja os termos atuais em
+> <https://ai.google.dev/gemini-api/docs/billing>.
+
+### Sem arquivo `.env`
+
+Tudo tem valor padrão, então o `.env` é opcional. Crie um (`cp .env.example .env`) só para:
+
+- definir uma **chave do app** (`GEMINI_API_KEY`), que passa a ser usada por quem não trouxer a própria, com os
+  limites `USER_MAX_CHAT_TOKENS` e `USER_MAX_EMBEDDING_TOKENS`;
+- rodar a API direto na máquina, no fluxo de desenvolvimento ([docs/desenvolvimento.md](docs/desenvolvimento.md)).
+
+Outra porta para o site, ou o frontend de uma pasta local (variáveis só do compose, passadas pelo shell, nunca
+no `.env`):
+
+```bash
+WEB_PORT=9000 docker compose up --build                # site em http://localhost:9000
+FRONTEND_CONTEXT=../doc-chat-ai docker compose up --build   # frontend da pasta ao lado, não do GitHub
 ```
 
-### Executar os agentes
+No PowerShell: `$env:WEB_PORT = "9000"; docker compose up --build`.
 
-Para rodar um agente específico, utilize o comando abaixo, informando o nome do arquivo do agente sem a extensão `.py`:
+## Como funciona
 
-```powershell
-python -m agents.<nome_do_arquivo_do_agente_sem_.py>
+```mermaid
+flowchart LR
+    B[Navegador] -->|"site e /api"| N[nginx<br/>porta 8080]
+    N -->|/api| A[API FastAPI]
+    A -->|enfileira o upload| R[(Redis)]
+    R --> W[Worker Celery]
+    A <-->|jobs, histórico, consumo| M[(MySQL)]
+    W -->|status do job| M
+    W -->|vetores| Q[(Qdrant)]
+    A -->|busca| Q
+    A -->|chat| P[Gemini / OpenRouter / OpenAI]
+    W -->|embeddings| P
+    A -. uploads temporários .- V[(volume uploads)]
+    W -. lê e apaga .- V
 ```
 
-### Subir o Qdrant
+**Upload.** A API grava o arquivo numa pasta temporária, registra um job no MySQL e enfileira a tarefa no Redis;
+a resposta ao navegador é imediata. O worker do Celery extrai o texto, divide em trechos, gera os embeddings com a
+chave da pessoa e grava os vetores no Qdrant. O navegador consulta o status até virar **Pronto**. O arquivo
+temporário é apagado ao fim, com sucesso ou erro.
 
-Inicie o banco vetorial Qdrant utilizando Docker:
+**Pergunta.** Um agente roteador decide se a pergunta precisa de busca. A busca traz até 5 trechos dos documentos
+escolhidos (no máximo duas buscas por pergunta) e um segundo agente responde com base neles. A resposta sai em
+*Server-Sent Events*, com as etapas do processamento e o texto aos poucos.
 
-```powershell
-docker-compose up -d
-```
+Detalhes de projeto, limites e contornos de bibliotecas: [docs/arquitetura.md](docs/arquitetura.md).
 
-### Visualizar o Qdrant
+### Destaques técnicos
 
-Acesse o dashboard do Qdrant pelo navegador:
+- **RAG com Agno**, com divisão de texto própria (a original perdia trechos) e conferência de que os vetores
+  realmente chegaram ao Qdrant.
+- **Streaming com etapas** (`/chat/stream`): a tela mostra "Buscando em…", "Analisando…", "Escrevendo…". A
+  resposta continua e é gravada mesmo se o navegador fechar.
+- **Vários provedores** (Gemini, OpenRouter, OpenAI) num cadastro único, com **fallback automático no chat**
+  quando o provedor padrão falha por limite ou indisponibilidade.
+- **Chave própria sem custo para quem hospeda:** quem traz a chave paga o próprio uso e não conta nos limites.
+- **Limites por usuário** para o que é pago com a chave do app, e limite de armazenamento por usuário.
+- **Embeddings versionados:** cada documento guarda o modelo usado. Ao trocar de modelo, os documentos antigos
+  ficam marcados como incompatíveis e podem ser **reindexados** sem reenviar o arquivo.
+- **Fila assíncrona** (Celery + Redis) para a indexação não travar a API.
+- **Um comando sobe tudo**, com migrações automáticas, healthchecks e ordem de inicialização.
 
-```powershell
-http://localhost:6333/dashboard
-```
+## Serviços
 
-### Criar ambiente virtual
+| Serviço | O que é | Porta no seu computador |
+|---|---|---|
+| `web` | nginx com o frontend; repassa `/api` para a API | **8080** (`WEB_PORT`) |
+| `api` | FastAPI (documentação interativa em <http://localhost:8080/api/docs>) | — (só via nginx) |
+| `worker` | Celery: extrai texto e gera embeddings | — |
+| `migrate` | roda `alembic upgrade head` e termina | — |
+| `mysql` | jobs de upload, histórico do chat, consumo, sessões do Agno | — |
+| `qdrant` | banco vetorial (uma coleção por usuário e modelo de embedding) | — |
+| `redis` | fila do Celery | — |
 
-```powershell
-uv venv
-```
+Só o `web` publica porta. Banco, fila e API ficam na rede interna do Compose.
 
-**Observação**: Caso não tenha `uv`, você pode instalá-lo com `pip install uv`.
+### Endpoints principais
 
-### Ativar o ambiente virtual
+Acessíveis em `http://localhost:8080/api/...`.
 
-Windows:
+| Método e rota | Para que serve |
+|---|---|
+| `GET /providers` | provedores e modelos disponíveis |
+| `POST /upload` | envia um arquivo (multipart: `file`, `userHash`) |
+| `GET /files?userHash=` | lista os documentos, com status e compatibilidade |
+| `DELETE /files/{id}?userHash=` | exclui um documento |
+| `POST /files/{id}/reindex?userHash=` | reindexa com o modelo de embedding atual |
+| `POST /chat/stream` | pergunta com resposta em streaming (SSE) |
+| `POST /chat` | a mesma pergunta, sem streaming |
+| `GET` / `DELETE /chat/history?userHash=` | lê ou apaga o histórico |
 
-```powershell
-.venv/Scripts/activate
-```
+Chave própria por requisição (opcional), nos headers: `X-LLM-Provider` (`gemini`, `openrouter` ou `openai`),
+`X-LLM-API-Key`, `X-LLM-Chat-Model` e `X-LLM-Embedding-Model`.
 
-### Como baixar as dependências
-
-```powershell
-uv sync
-```
-
-### Subir a API
-
-Com o ambiente virtual ativado, execute:
-
-```powershell
-uvicorn api.main:app
-```
-
-### Persistência de sessão do Agno
-
-O histórico/sessão do Agno é persistido no mesmo banco definido em `MYSQL_DATABASE`.
-Ao subir a API pela primeira vez, a biblioteca cria automaticamente as tabelas auxiliares dela nesse schema, como `agno_sessions`.
-
-### Provedores e modelos
-
-O cadastro fica em `config/providers.py` e é exposto em `GET /providers`. O padrão do app é o Google Gemini
-(chat e embedding).
-
-```env
-GEMINI_API_KEY=<chave do app>
-# Assume o chat quando o Gemini falha por limite, indisponibilidade ou modelo desativado
-OPENROUTER_API_KEY=<chave do app>
-# Opcional: usada apenas se o modelo atual for da OpenAI sem chave do usuario
-OPENAI_API_KEY=<chave do app>
-```
-
-O fallback vale só para o chat e só com a chave do app. O embedding não tem fallback.
-
-A busca usa apenas documentos indexados com o modelo de embedding atual. Os demais aparecem como incompatíveis
-em `GET /files` (`compatible: false`) e podem ser reindexados a partir dos trechos já guardados:
-
-```http
-POST /files/<CONTENT_HASH>/reindex?userHash=<USER_HASH>
-```
-
-Após atualizar o projeto, aplique as migrações:
-
-```powershell
-alembic upgrade head
-```
-
-### Histórico do chat e limite de tokens
-
-O histórico do chat da aplicação é salvo na tabela `chat_messages`.
-O endpoint abaixo retorna as mensagens de um usuário em ordem cronológica:
-
-```http
-GET /chat/history?userHash=<USER_HASH>
-```
-
-O endpoint abaixo apaga todo o histórico do usuário:
-
-```http
-DELETE /chat/history?userHash=<USER_HASH>
-```
-
-Os limites acumulados por usuário para o que é pago com a chave do app são:
-
-```env
-USER_MAX_CHAT_TOKENS=50000
-USER_MAX_EMBEDDING_TOKENS=100000
-```
-
-O consumo fica na tabela `usage_events` e não é zerado ao apagar histórico ou arquivos.
-
-No `POST /chat` e no `POST /upload`, é possível enviar uma chave própria:
-
-```http
-X-LLM-Provider: gemini | openrouter | openai
-X-LLM-API-Key: <chave do usuario>
-X-LLM-Chat-Model: <modelo do cadastro>
-X-LLM-Embedding-Model: <modelo do cadastro>
-```
-
-O que usa a chave do usuário não conta nos limites. `GET /files` aceita os mesmos headers, para informar a compatibilidade com o modelo escolhido.
-
-No body do `POST /chat`, você pode filtrar quais documentos serão considerados na resposta:
-
-```json
-{
-  "question": "Qual o prazo de recurso?",
-  "userHash": "ab638b12-029c-445f-85ed-6ccd642d8ae9",
-  "documentIds": ["<CONTENT_HASH_1>", "<CONTENT_HASH_2>"]
-}
-```
-
-Os valores de `documentIds` devem ser IDs retornados em `GET /files` (`id = content_hash`) e pertencentes ao mesmo usuário.
-Quando `documentIds` não é enviado (ou vem vazio), o comportamento continua igual ao atual: o chat considera todos os documentos do usuário.
-
-O limite de armazenamento do usuário se aplica com ou sem chave própria.
-
-### Resposta em streaming
-
-`POST /chat/stream` aceita o mesmo body e headers do `POST /chat` e responde com Server-Sent Events:
+Eventos do `/chat/stream`:
 
 | Evento | Dados |
 |---|---|
-| `status` | `{"stage": ..., "documents": [...]}`. Etapas: `routing`, `searching`, `analyzing`, `searching_again`, `writing`. Descarta o texto parcial já recebido |
+| `status` | `{"stage": ..., "documents": [...]}`. Etapas: `routing`, `searching`, `analyzing`, `searching_again`, `writing` |
 | `token` | `{"text": ...}` |
 | `done` | `{"answer": ...}` |
-| `error` | `{"status": ..., "detail": ...}` |
+| `error` | `{"status": ..., "detail": ...}` (inclui "Informe sua chave de API…" quando não há chave) |
 
-Limite de tokens atingido e documentos inválidos são recusados antes do stream, com o erro HTTP normal.
-Se a conexão cair, a resposta é concluída e gravada no histórico mesmo assim.
+## Configuração
 
-### Subir o celery
+Variáveis lidas de `config/env_settings.py`. Dentro do `docker compose` os valores de rede são definidos
+pelo próprio compose.
 
-```powershell
-python -m celery -A celery_app worker --loglevel=info --pool=solo
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `GEMINI_API_KEY` | vazio | Chave do app para o Gemini (provedor padrão). Vazia: cada pessoa traz a sua |
+| `OPENROUTER_API_KEY` | vazio | Chave do app para o OpenRouter, usado como reserva do chat |
+| `OPENAI_API_KEY` | vazio | Chave do app para a OpenAI |
+| `USER_MAX_CHAT_TOKENS` | `4000` | Tokens de chat por usuário pagos com a chave do app |
+| `USER_MAX_EMBEDDING_TOKENS` | `100000` | Tokens de embedding por usuário pagos com a chave do app |
+| `LLM_TTL_HOURS` | `24` (compose) | Validade do cache de respostas do modelo |
+| `API_PORT` | `8000` | Porta da API |
+| `QDRANT_URL` | `http://qdrant:6333` (compose) | Endereço do Qdrant |
+| `CELERY_BROKER_URL` / `CELERY_RESULT_BACKEND` | Redis (compose) | Fila e resultados do Celery |
+| `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD` | `docchat` (compose) | Conexão e credenciais do MySQL |
+
+O app **não aceita variáveis desconhecidas no `.env`**: ele não sobe. Se criar uma nova, declare-a antes em
+`config/env_settings.py`.
+
+## Desenvolvimento
+
+Rodar API, worker e frontend direto na máquina, com a infraestrutura em containers:
+[docs/desenvolvimento.md](docs/desenvolvimento.md).
+
+Mostrar o projeto funcionando para alguém sem pagar hospedagem:
+[docs/demonstracao-publica.md](docs/demonstracao-publica.md).
+
+## Solução de problemas
+
+| Sintoma | O que fazer |
+|---|---|
+| `port is already allocated` na 8080 | Use outra porta: `WEB_PORT=8081 docker compose up` |
+| A tela diz "Informe sua chave de API…" | Falta salvar a chave do Gemini no cartão **Chave de API** (ela vale só para a aba atual) |
+| Documento parado em "Processando" | `docker compose logs -f worker`. Chave inválida ou sem cota aparece como "Falhou" com o motivo. Se o worker foi reiniciado no meio do job, a tela não oferece como remover um job preso (só documentos prontos têm o botão de excluir): use `docker compose down -v` para recomeçar |
+| `Falhou: chave de API inválida` | Confira a chave e o provedor escolhido |
+| Build do frontend falha ao clonar do GitHub | Use a pasta local: `FRONTEND_CONTEXT=../doc-chat-ai docker compose up --build` |
+| Quer começar do zero | `docker compose down -v` apaga bancos e uploads |
+| Containers sendo encerrados ou lentos | Pode ser falta de memória: aumente o limite do Docker Desktop (sugestão: 4 GB ou mais; não medi o consumo real) |
+
+## Limitações conhecidas
+
+- **Sem testes automatizados.** A verificação é manual (veja [docs/desenvolvimento.md](docs/desenvolvimento.md)).
+- Formatos aceitos: PDF (com texto, sem OCR), DOCX e TXT. Limite de 7 MB de documentos por usuário.
+- Não há login: cada navegador recebe um identificador anônimo (`userHash`, no `localStorage`). Quem tem o
+  identificador acessa os documentos daquele usuário. Serve para demonstração, não para dados sensíveis.
+- Pelo desenho atual, se o worker morrer no meio de um job (não observei isso na prática), a tarefa não volta
+  para a fila: o job fica em "Processando", sem botão para removê-lo, e o arquivo temporário permanece no volume
+  `uploads`. Não há rotina que destrave jobs parados.
+- A chave da pessoa passa pelo Redis (como argumento da tarefa) até o worker consumir a mensagem. Por isso o
+  Redis não publica porta nenhuma.
+- A busca não tem nota de corte: sempre traz os trechos mais próximos, úteis ou não.
+- Testado em Docker Desktop no Windows (amd64). Imagens ARM não foram testadas.
+
+## Estrutura
+
+```text
+api/            rotas, serviços, ingestão (extração, divisão em trechos, indexação) e streaming
+agents/         agentes do Agno (roteador e respondedor)
+config/         variáveis de ambiente, cadastro de provedores, embeddings
+vectordb/       acesso ao Qdrant (coleções por usuário e modelo, busca em várias coleções)
+db/, alembic/   modelos SQLAlchemy e migrações
+prompts/        instruções dos agentes
+schemas/        modelos de entrada e saída da API
+celery_app.py   configuração do Celery
+Dockerfile, docker-compose.yml, docker-compose.dev.yml
 ```

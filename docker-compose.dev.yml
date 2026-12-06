@@ -1,0 +1,27 @@
+# Fluxo de desenvolvimento: sobe só a infraestrutura e você roda a API, o Celery e o frontend
+# direto na máquina (veja docs/desenvolvimento.md).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d mysql qdrant redis
+#
+# Diferenças em relação ao compose principal:
+#   - os dados ficam em pastas do projeto (db/mysql e qdrant_data), fáceis de achar e apagar;
+#   - as portas são publicadas só em 127.0.0.1 (nada fica exposto na rede).
+#
+# Atenção: a porta 6379 conflita com um Redis que já esteja rodando na máquina.
+services:
+  mysql:
+    ports:
+      - "127.0.0.1:3307:3306"
+    volumes: !override
+      - ./db/mysql:/var/lib/mysql
+
+  qdrant:
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes: !override
+      - ./qdrant_data:/qdrant/storage
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"

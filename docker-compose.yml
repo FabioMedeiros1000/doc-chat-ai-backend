@@ -1,44 +1,126 @@
-version: "3.9"
+# Sobe o projeto inteiro:  docker compose up --build   (depois abra http://localhost:8080)
+#
+# Funciona sem arquivo .env: tudo abaixo tem valor padrão. O .env é opcional e serve para a
+# chave do app e os limites de uso (veja .env.example). Valores de rede definidos aqui
+# (MYSQL_HOST, QDRANT_URL...) vencem o .env, então o mesmo .env serve para os containers
+# e para rodar a API direto na máquina.
+#
+# Variáveis só deste compose, passadas pelo shell (NÃO colocar no .env: a API recusa chaves
+# que não conhece):
+#   WEB_PORT          porta do site no seu computador (padrão 8080)
+#   FRONTEND_CONTEXT  de onde construir o frontend (padrão: repositório no GitHub;
+#                     para usar a pasta ao lado: FRONTEND_CONTEXT=../doc-chat-ai)
+name: doc-chat-ai-backend
+
+x-backend: &backend
+  # Uma imagem só para api, worker e migrate: quem a constrói é o serviço "api"
+  image: doc-chat-ai-backend:local
+  env_file:
+    - path: .env
+      required: false
+  environment: &backend-env
+    MYSQL_HOST: mysql
+    MYSQL_PORT: "3306"
+    MYSQL_DATABASE: ${MYSQL_DATABASE:-docchat}
+    MYSQL_USER: ${MYSQL_USER:-docchat}
+    MYSQL_PASSWORD: ${MYSQL_PASSWORD:-docchat}
+    MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-docchat-root}
+    QDRANT_URL: http://qdrant:6333
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    LLM_TTL_HOURS: ${LLM_TTL_HOURS:-24}
+    API_PORT: "8000"
+    # O Python grava os uploads temporários em TMPDIR. A pasta é um volume montado na API e no
+    # worker: quem recebe o arquivo e quem o processa precisam enxergar o mesmo disco.
+    TMPDIR: /data/uploads
+  volumes:
+    - uploads:/data/uploads
+  restart: unless-stopped
 
 services:
-  qdrant:
-    image: qdrant/qdrant:latest
-    restart: always
-    container_name: qdrant
-    ports:
-      - "6333:6333"
-      - "6334:6334"
-    expose:
-      - "6333"
-      - "6334"
-      - "6335"
-    volumes:
-      # Dados do Qdrant
-      - ./qdrant_data:/qdrant/storage
-
-      # Pasta de config no host -> pasta de config no container
-      # Dentro de ./qdrant_config você coloca o arquivo production.yaml
-      - ./qdrant_config:/qdrant/config
-
   mysql:
     image: mysql:8.0
-    restart: always
-    container_name: mysql
-    ports:
-      - "3307:3306"
+    restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
-    volumes:
-      - ./db/mysql:/var/lib/mysql
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-docchat-root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-docchat}
+      MYSQL_USER: ${MYSQL_USER:-docchat}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-docchat}
     command: --default-authentication-plugin=mysql_native_password
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
 
   redis:
     image: redis:7
-    restart: always
-    container_name: redis
-    ports:
-      - "6379:6379"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
+  # Cria/atualiza as tabelas e termina. A API e o worker só sobem depois que ele conclui.
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    build: .
+    # --root-path /api: o nginx do frontend entrega a API em /api, e assim /api/docs funciona
+    command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--root-path", "/api"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/docs', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+  web:
+    build:
+      context: ${FRONTEND_CONTEXT:-https://github.com/FabioMedeiros1000/doc-chat-ai.git#main}
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  qdrant_data:
+  uploads:
