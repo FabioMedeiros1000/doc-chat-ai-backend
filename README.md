@@ -20,8 +20,11 @@ que sobe o projeto inteiro. O **frontend** (Vite, React, TypeScript, shadcn/ui) 
 Requisito: [Docker Desktop](https://www.docker.com/products/docker-desktop/) (ou Docker Engine com o plugin
 Compose recente; testado com o Compose 5.0.1). Não precisa instalar Python nem Node.
 
+Clone os dois repositórios **lado a lado** (o compose constrói o frontend da pasta `../doc-chat-ai`):
+
 ```bash
 git clone https://github.com/FabioMedeiros1000/doc-chat-ai-backend.git
+git clone https://github.com/FabioMedeiros1000/doc-chat-ai.git
 cd doc-chat-ai-backend
 docker compose up --build
 ```
@@ -50,12 +53,12 @@ Tudo tem valor padrão, então o `.env` é opcional. Crie um (`cp .env.example .
   limites `USER_MAX_CHAT_TOKENS` e `USER_MAX_EMBEDDING_TOKENS`;
 - rodar a API direto na máquina, no fluxo de desenvolvimento ([docs/desenvolvimento.md](docs/desenvolvimento.md)).
 
-Outra porta para o site, ou o frontend de uma pasta local (variáveis só do compose, passadas pelo shell, nunca
+Outra porta para o site, ou o frontend em outra pasta (variáveis só do compose, passadas pelo shell, nunca
 no `.env`):
 
 ```bash
-WEB_PORT=9000 docker compose up --build                # site em http://localhost:9000
-FRONTEND_CONTEXT=../doc-chat-ai docker compose up --build   # frontend da pasta ao lado, não do GitHub
+WEB_PORT=9000 docker compose up --build                       # site em http://localhost:9000
+FRONTEND_CONTEXT=/caminho/do/doc-chat-ai docker compose up --build   # frontend em outra pasta
 ```
 
 No PowerShell: `$env:WEB_PORT = "9000"; docker compose up --build`.
@@ -182,7 +185,7 @@ Mostrar o projeto funcionando para alguém sem pagar hospedagem:
 | A tela diz "Informe sua chave de API…" | Falta salvar a chave do Gemini no cartão **Chave de API** (ela vale só para a aba atual) |
 | Documento parado em "Processando" | `docker compose logs -f worker`. Chave inválida ou sem cota aparece como "Falhou" com o motivo. Se o worker foi reiniciado no meio do job, a tela não oferece como remover um job preso (só documentos prontos têm o botão de excluir): use `docker compose down -v` para recomeçar |
 | `Falhou: chave de API inválida` | Confira a chave e o provedor escolhido |
-| Build do frontend falha ao clonar do GitHub | Use a pasta local: `FRONTEND_CONTEXT=../doc-chat-ai docker compose up --build` |
+| `path ".../doc-chat-ai" not found` ao construir o site | Falta clonar o frontend ao lado do backend (`git clone https://github.com/FabioMedeiros1000/doc-chat-ai.git`) ou apontar a pasta com `FRONTEND_CONTEXT` |
 | Quer começar do zero | `docker compose down -v` apaga bancos e uploads |
 | Containers sendo encerrados ou lentos | Pode ser falta de memória: aumente o limite do Docker Desktop (sugestão: 4 GB ou mais; não medi o consumo real) |
 

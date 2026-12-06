@@ -8,8 +8,9 @@
 # Variáveis só deste compose, passadas pelo shell (NÃO colocar no .env: a API recusa chaves
 # que não conhece):
 #   WEB_PORT          porta do site no seu computador (padrão 8080)
-#   FRONTEND_CONTEXT  de onde construir o frontend (padrão: repositório no GitHub;
-#                     para usar a pasta ao lado: FRONTEND_CONTEXT=../doc-chat-ai)
+#   FRONTEND_CONTEXT  pasta do frontend (padrão: ../doc-chat-ai, o repositório doc-chat-ai
+#                     clonado ao lado deste). Não use uma URL do Git: o Compose 5 (bake) falhou
+#                     com elas no teste feito no Windows.
 name: doc-chat-ai-backend
 
 x-backend: &backend
@@ -112,7 +113,7 @@ services:
 
   web:
     build:
-      context: ${FRONTEND_CONTEXT:-https://github.com/FabioMedeiros1000/doc-chat-ai.git#main}
+      context: ${FRONTEND_CONTEXT:-../doc-chat-ai}
     restart: unless-stopped
     ports:
       - "${WEB_PORT:-8080}:80"
