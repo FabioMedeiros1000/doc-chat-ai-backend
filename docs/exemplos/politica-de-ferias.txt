@@ -1,0 +1,17 @@
+Política de Férias — Acme Tecnologia
+(Documento fictício, criado só para demonstrar o Doc Chat AI.)
+
+1. Direito
+Depois de 12 meses de trabalho, o colaborador tem direito a 30 dias corridos de férias.
+
+2. Divisão das férias
+As férias podem ser divididas em até 3 períodos. Um deles deve ter pelo menos 14 dias corridos, e os outros dois, pelo menos 5 dias corridos cada.
+
+3. Pedido e antecedência
+O pedido é feito no portal do colaborador, com pelo menos 30 dias de antecedência. O gestor responde em até 5 dias úteis.
+
+4. Abono pecuniário
+O colaborador pode converter até 10 dias de férias em dinheiro. Esse pedido precisa ser feito até 15 dias antes do fim do período aquisitivo.
+
+5. Restrições
+As férias não podem começar nos 2 dias que antecedem um feriado nem no fim de semana.

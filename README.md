@@ -8,8 +8,10 @@ Este repositório é o **backend** (FastAPI, Celery, Agno, MySQL, Qdrant, Redis)
 que sobe o projeto inteiro. O **frontend** (Vite, React, TypeScript, shadcn/ui) fica em
 [doc-chat-ai](https://github.com/FabioMedeiros1000/doc-chat-ai).
 
-<!-- Para o portfólio: grave um GIF curto (upload, indexação, pergunta com streaming), salve em docs/img/demo.gif
-     e mostre aqui com: ![Demonstração](docs/img/demo.gif) -->
+![Demonstração: upload de um documento, indexação e pergunta com resposta em streaming](docs/img/demo.gif)
+
+*Para repetir a demonstração, envie [docs/exemplos/politica-de-ferias.txt](docs/exemplos/politica-de-ferias.txt)
+(documento fictício) e pergunte: "Posso dividir as férias? Com quanta antecedência preciso avisar?"*
 
 > **English summary:** a RAG chat app. Upload PDF/DOCX/TXT files, ask questions, get streamed answers grounded in
 > your documents. Run everything with `docker compose up --build` and open <http://localhost:8080>. You bring your
